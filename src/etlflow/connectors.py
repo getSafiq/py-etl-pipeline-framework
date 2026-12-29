@@ -1,10 +1,12 @@
-"""Extractors and loaders for CSV, JSON, HTTP REST APIs, and PostgreSQL."""
+"""Extractors and loaders for CSV, JSON, JSONL, HTTP REST APIs, and PostgreSQL."""
 
 from __future__ import annotations
 
 import csv
 import json
 import re
+from collections.abc import Iterator
+from os import SEEK_END
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,21 @@ def _validate_ident(name: str) -> str:
     return name
 
 
+def _iter_jsonl(path: Path) -> Iterator[Row]:
+    """Read one object per nonblank line, reporting physical line numbers."""
+    with path.open(encoding="utf-8") as fh:
+        for number, line in enumerate(fh, start=1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid JSON in {path} at line {number}: {exc.msg}") from exc
+            if not isinstance(row, dict):
+                raise ValueError(f"Expected a JSON object in {path} at line {number}")
+            yield row
+
+
 def extract_rows(
     source: SourceConfig,
     *,
@@ -33,7 +50,7 @@ def extract_rows(
     http_transport: httpx.BaseTransport | None = None,
     http_timeout: float = 30.0,
 ) -> list[Row]:
-    """Extract records from CSV, HTTP API, or PostgreSQL, applying optional watermark filtering."""
+    """Extract CSV, JSONL, HTTP API, or PostgreSQL records with optional watermark filtering."""
     if source.type == "csv":
         if not source.path:
             raise ValueError("CSV source requires 'path'")
@@ -42,6 +59,18 @@ def extract_rows(
             rows: list[Row] = [dict(r) for r in reader]
         if incremental_column and watermark is not None:
             rows = [r for r in rows if str(r.get(incremental_column, "")) > watermark]
+        return rows
+
+    if source.type == "jsonl":
+        if not source.path:
+            raise ValueError("JSONL source requires 'path'")
+        rows = []
+        for row in _iter_jsonl(Path(source.path)):
+            if incremental_column and watermark is not None:
+                value = row.get(incremental_column)
+                if value is None or str(value) <= watermark:
+                    continue
+            rows.append(row)
         return rows
 
     if source.type == "http_api":
@@ -92,7 +121,7 @@ def extract_rows(
 
 
 def load_rows(rows: list[Row], sink: SinkConfig) -> int:
-    """Write rows to CSV, JSON, or PostgreSQL (auto-creating table if needed)."""
+    """Write rows to CSV, JSON, JSONL, or PostgreSQL (auto-creating table if needed)."""
     if sink.type == "csv":
         if not sink.path:
             raise ValueError("CSV sink requires 'path'")
@@ -120,6 +149,24 @@ def load_rows(rows: list[Row], sink: SinkConfig) -> int:
             existing = json.loads(out_path.read_text(encoding="utf-8"))
         combined = existing + rows
         out_path.write_text(json.dumps(combined, indent=2, default=str), encoding="utf-8")
+        return len(rows)
+
+    if sink.type == "jsonl":
+        if not sink.path:
+            raise ValueError("JSONL sink requires 'path'")
+        if sink.mode == "append" and not rows:
+            return 0
+        out_path = Path(sink.path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("a+b" if sink.mode == "append" else "wb") as fh:
+            # An existing last record may have no terminating newline.
+            if sink.mode == "append" and fh.tell():
+                fh.seek(-1, SEEK_END)
+                if fh.read(1) != b"\n":
+                    fh.write(b"\n")
+            for row in rows:
+                line = json.dumps(row, ensure_ascii=False, default=str)
+                fh.write((line + "\n").encode("utf-8"))
         return len(rows)
 
     if sink.type == "postgres":

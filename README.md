@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-3776AB.svg)](https://www.python.org/downloads/)
 
-A **declarative, lightweight Python ETL pipeline framework** driven by **YAML DAGs**, featuring topological dependency resolution, **SQLite-persisted incremental watermarks**, declarative row transforms, **blocking/warning data-quality gates**, and built-in **PostgreSQL, CSV, JSON, and HTTP REST API** connectors.
+A **declarative, lightweight Python ETL pipeline framework** driven by **YAML DAGs**, featuring topological dependency resolution, **SQLite-persisted incremental watermarks**, declarative row transforms, **blocking/warning data-quality gates**, and built-in **PostgreSQL, CSV, JSON, JSONL, and HTTP REST API** connectors.
 
 ---
 
@@ -31,7 +31,7 @@ A **declarative, lightweight Python ETL pipeline framework** driven by **YAML DA
 ## Features
 
 - **YAML DAG engine** with Kahn's topological sort, cycle detection, and missing-dependency errors
-- **Connectors**: CSV, JSON, HTTP REST API (with nested `records_key` & watermark query params), and PostgreSQL (`psycopg` with incremental `WHERE` & `ON CONFLICT DO UPDATE` upserts)
+- **Connectors**: CSV, JSONL, JSON array output, HTTP REST API (with nested `records_key` & watermark query params), and PostgreSQL (`psycopg` with incremental `WHERE` & `ON CONFLICT DO UPDATE` upserts)
 - **Declarative transforms**: `rename`, `cast`, `filter`, `deduplicate`, `drop_nulls`, `compute`
 - **Data-quality engine**: `not_null`, `unique`, `range`, `regex`, `accepted_values`, `min_rows` with `error` (blocking) and `warn` severities
 - **CLI**: `etlflow validate <yaml>` and `etlflow run <yaml>` outputting structured JSON run reports
@@ -41,11 +41,11 @@ A **declarative, lightweight Python ETL pipeline framework** driven by **YAML DA
 ```mermaid
 flowchart LR
     YAML["Pipeline YAML\n(+ env expansion)"] --> DAG["DAG Topological Resolver\n(Cycle Detection)"]
-    DAG --> Extract["Extractors\nCSV | HTTP API | Postgres"]
+    DAG --> Extract["Extractors\nCSV | JSONL | HTTP API | Postgres"]
     State[("Watermark State Store\nSQLite | InMemory")] <-->|read / advance watermark| Extract
     Extract --> Transform["Declarative Transforms\ncast | filter | dedupe | compute"]
     Transform --> Quality["Data-Quality Gate\nerror (abort) | warn"]
-    Quality --> Load["Loaders\nCSV | JSON | Postgres Upsert"]
+    Quality --> Load["Loaders\nCSV | JSON | JSONL | Postgres Upsert"]
 ```
 
 ## Quick Start
@@ -77,6 +77,25 @@ docker compose up --build
 | `ETLFLOW_HTTP_TIMEOUT_SECONDS` | `30.0` | Timeout for HTTP API source requests |
 | `ETLFLOW_LOG_LEVEL` | `INFO` | Structured JSON logging level |
 
+### JSON Lines
+
+Use `type: jsonl` for a UTF-8 file with one JSON object per line (`.jsonl` or `.ndjson`).
+
+```yaml
+name: events
+tasks:
+  - id: copy
+    incremental_column: updated_at
+    source: {type: jsonl, path: events.ndjson}
+    sink: {type: jsonl, path: output/events.jsonl, mode: append}
+```
+
+The reader skips blank lines and filters records as it reads them. Use consistently
+formatted timestamps because watermarks compare as strings. The runner holds the
+selected rows in memory for transforms and quality checks. The sink writes one
+record at a time. Use `append` to keep earlier batches or `overwrite` (the default)
+to replace the file with the current batch.
+
 ## Testing
 
 ```bash
@@ -97,7 +116,7 @@ py-etl-pipeline-framework/
 ├── src/etlflow/
 │   ├── cli.py            # etlflow validate & run CLI
 │   ├── config.py         # Pydantic Settings
-│   ├── connectors.py     # CSV, JSON, HTTP API, PostgreSQL connectors
+│   ├── connectors.py     # CSV, JSON, JSONL, HTTP API, PostgreSQL connectors
 │   ├── dag.py            # Topological sort & cycle detection
 │   ├── logging_config.py # Structured JSON logging
 │   ├── models.py         # YAML spec & report models
