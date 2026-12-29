@@ -63,6 +63,16 @@ etlflow validate examples/sales_pipeline.yaml
 etlflow run examples/sales_pipeline.yaml
 ```
 
+To preview an incremental run, use `etlflow run examples/sales_pipeline.yaml --dry-run`
+or `runner.run(spec, dry_run=True)`. Unlike `validate`, this reads the configured
+sources, applies transforms and runs quality checks. Blocking checks still fail
+the run. No sink is written: `rows_loaded` is zero and `new_watermark` stays at
+the previous value. The next real run can still process those rows.
+
+Use the same `--state-db` as your normal run to preview only pending rows.
+If a downstream task reads an earlier task's output, it sees the existing data,
+not the unwritten preview.
+
 ### Docker
 
 ```bash

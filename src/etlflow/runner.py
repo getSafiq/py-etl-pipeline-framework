@@ -59,7 +59,8 @@ class PipelineRunner:
         self.state_store = state_store or SQLiteStateStore(self.settings.state_db_path)
         self.http_transport = http_transport
 
-    def run(self, spec: PipelineSpec) -> PipelineRunReport:
+    def run(self, spec: PipelineSpec, *, dry_run: bool = False) -> PipelineRunReport:
+        """Extract, transform and check each task; dry runs skip loads and watermark updates."""
         started_at = datetime.now(UTC)
         ordered_tasks = resolve_execution_order(spec.tasks)
         reports: list[TaskRunReport] = []
@@ -82,10 +83,10 @@ class PipelineRunner:
             if errors:
                 raise DataQualityError(errors)
 
-            loaded_count = load_rows(transformed, task.sink)
+            loaded_count = 0 if dry_run else load_rows(transformed, task.sink)
 
             new_wm = prev_wm
-            if task.incremental_column and transformed:
+            if not dry_run and task.incremental_column and transformed:
                 candidates = [
                     str(r[task.incremental_column])
                     for r in transformed

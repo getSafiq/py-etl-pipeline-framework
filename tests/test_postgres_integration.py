@@ -54,6 +54,12 @@ def test_postgres_incremental_etl() -> None:
         ],
     )
     runner = PipelineRunner(state_store=InMemoryStateStore())
+    preview = runner.run(spec, dry_run=True).task_reports[0]
+    assert preview.rows_extracted == 2
+    assert preview.rows_loaded == 0
+    with psycopg.connect(TEST_PG_DSN) as conn:
+        assert conn.execute("SELECT to_regclass('etl_dst_orders')").fetchone() == (None,)
+
     r1 = runner.run(spec)
     assert r1.task_reports[0].rows_loaded == 2
 

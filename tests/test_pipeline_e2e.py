@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from etlflow.cli import main
 from etlflow.models import (
     PipelineSpec,
     QualityCheckConfig,
@@ -71,6 +72,14 @@ tasks:
     with csv_path.open("a", encoding="utf-8") as fh:
         fh.write("3,99.0,2026-12-03T00:00:00Z\n")
 
+    before = out_path.read_bytes()
+    preview = runner.run(spec, dry_run=True).task_reports[0]
+    assert preview.rows_extracted == 1
+    assert preview.rows_loaded == 0
+    assert preview.previous_watermark == preview.new_watermark == "2026-12-02T00:00:00Z"
+    assert out_path.read_bytes() == before
+
+    # A preview must not consume the pending row.
     r3 = runner.run(spec)
     assert r3.task_reports[0].rows_loaded == 1
     assert r3.task_reports[0].new_watermark == "2026-12-03T00:00:00Z"
@@ -117,7 +126,8 @@ def test_http_api_source_and_quality_gate(tmp_path: Path) -> None:
     assert out_csv.exists()
 
 
-def test_blocking_quality_error_aborts_load(tmp_path: Path) -> None:
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_blocking_quality_error_aborts_load(tmp_path: Path, dry_run: bool) -> None:
     csv_path = tmp_path / "bad.csv"
     out_path = tmp_path / "never.json"
     csv_path.write_text("id,val\n1,-10\n", encoding="utf-8")
@@ -135,5 +145,33 @@ def test_blocking_quality_error_aborts_load(tmp_path: Path) -> None:
     )
     runner = PipelineRunner(state_store=InMemoryStateStore())
     with pytest.raises(DataQualityError):
-        runner.run(spec)
+        runner.run(spec, dry_run=dry_run)
     assert not out_path.exists()
+
+
+def test_cli_dry_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("in.csv").write_text("id,amount\n1,20\n", encoding="utf-8")
+    Path("preview.yaml").write_text(
+        """
+name: preview
+tasks:
+  - id: import
+    source: {type: csv, path: in.csv}
+    sink: {type: json, path: out/sales.json}
+    incremental_column: id
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("etlflow.cli.configure_logging", lambda level: None)
+
+    main(["run", "preview.yaml", "--dry-run", "--state-db", "preview.db"])
+
+    task = json.loads(capsys.readouterr().out)["task_reports"][0]
+    assert task["rows_extracted"] == 1
+    assert task["rows_loaded"] == 0
+    assert task["new_watermark"] is None
+    assert not (tmp_path / "out").exists()
+    assert not (tmp_path / "preview.db").exists()
