@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 
 class SourceConfig(BaseModel):
-    type: Literal["csv", "postgres", "http_api"]
+    type: Literal["csv", "jsonl", "postgres", "http_api"]
     path: str | None = None
     dsn: str | None = None
     table: str | None = None
@@ -46,7 +46,7 @@ class QualityCheckConfig(BaseModel):
 
 
 class SinkConfig(BaseModel):
-    type: Literal["csv", "json", "postgres"]
+    type: Literal["csv", "json", "jsonl", "postgres"]
     path: str | None = None
     dsn: str | None = None
     table: str | None = None

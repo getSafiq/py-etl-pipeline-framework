@@ -79,6 +79,88 @@ tasks:
     assert len(loaded) == 3
 
 
+def test_incremental_jsonl_pipeline(tmp_path: Path) -> None:
+    source = tmp_path / "events.ndjson"
+    target = tmp_path / "out" / "events.jsonl"
+    yaml_path = tmp_path / "pipeline.yaml"
+    yaml_path.write_text(
+        f"""
+name: events
+tasks:
+  - id: copy
+    incremental_column: updated_at
+    source:
+      type: jsonl
+      path: {source}
+    sink:
+      type: jsonl
+      path: {target}
+      mode: append
+""",
+        encoding="utf-8",
+    )
+    spec = load_pipeline_yaml(yaml_path)
+    runner = PipelineRunner(state_store=InMemoryStateStore())
+    first = {"updated_at": "2026-01-02", "tags": ["café", None], "message": "a\nb"}
+    source.write_text("\n" + json.dumps(first, ensure_ascii=False), encoding="utf-8")
+    report = runner.run(spec).task_reports[0]
+    assert report.rows_loaded == 1
+    assert report.new_watermark == "2026-01-02"
+    assert runner.run(spec).task_reports[0].rows_loaded == 0
+
+    second = {"updated_at": "2026-01-03", "count": 2}
+    with source.open("a", encoding="utf-8") as fh:
+        fh.write('\n{"updated_at":"2026-01-01"}\n{"updated_at":null}\n' + json.dumps(second))
+    report = runner.run(spec).task_reports[0]
+    assert report.rows_extracted == report.rows_loaded == 1
+    assert report.previous_watermark == "2026-01-02"
+    assert report.new_watermark == "2026-01-03"
+    lines = target.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line) for line in lines] == [first, second]
+
+
+def test_jsonl_append_without_final_newline_and_overwrite(tmp_path: Path) -> None:
+    source = tmp_path / "input.jsonl"
+    target = tmp_path / "output.jsonl"
+    source.write_text('{"id": 2}\n', encoding="utf-8")
+    target.write_text('{"id": 1}', encoding="utf-8")
+    task = TaskSpec(
+        id="copy",
+        source=SourceConfig(type="jsonl", path=str(source)),
+        sink=SinkConfig(type="jsonl", path=str(target), mode="append"),
+    )
+    spec = PipelineSpec(name="events", tasks=[task])
+    runner = PipelineRunner(state_store=InMemoryStateStore())
+    runner.run(spec)
+    lines = target.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line) for line in lines] == [{"id": 1}, {"id": 2}]
+
+    task.sink.mode = "overwrite"
+    runner.run(spec)
+    assert json.loads(target.read_text(encoding="utf-8")) == {"id": 2}
+    source.write_text("", encoding="utf-8")
+    assert runner.run(spec).task_reports[0].rows_loaded == 0
+    assert target.read_bytes() == b""
+
+
+@pytest.mark.parametrize("bad_line", ["[]", "{"])
+def test_invalid_jsonl_row_aborts_before_load(tmp_path: Path, bad_line: str) -> None:
+    source = tmp_path / "bad.jsonl"
+    target = tmp_path / "out.jsonl"
+    source.write_text('{"id": 1}\n\n' + bad_line, encoding="utf-8")
+    task = TaskSpec(
+        id="copy",
+        incremental_column="id",
+        source=SourceConfig(type="jsonl", path=str(source)),
+        sink=SinkConfig(type="jsonl", path=str(target)),
+    )
+    state = InMemoryStateStore()
+    with pytest.raises(ValueError, match="line 3"):
+        PipelineRunner(state_store=state).run(PipelineSpec(name="events", tasks=[task]))
+    assert not target.exists()
+    assert state.get_watermark("events", "copy") is None
+
+
 def test_http_api_source_and_quality_gate(tmp_path: Path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
